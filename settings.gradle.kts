@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "XIIN-Arabic"
+rootProject.name = "Athar"
 include(":app")
