@@ -4,25 +4,22 @@ plugins {
 }
 
 android {
-    namespace = "com.xiin.arabic"
+    namespace = "com.athar.app"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.xiin.arabic"
-        minSdk = 30
+        applicationId = "com.athar.app"
+        minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 1
+        versionName = "1.0.0"
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
-}
-
-dependencies {
-    implementation("com.google.mlkit:text-recognition:16.0.1")
-    implementation("com.google.mlkit:translate:17.0.3")
+    kotlinOptions {
+        jvmTarget = "17"
+    }
 }
