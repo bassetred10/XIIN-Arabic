@@ -18,6 +18,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -237,7 +238,7 @@ class MainActivity : Activity() {
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             setPadding(dp(19), dp(15), dp(19), dp(20))
         }
-        scroll.addView(page, ScrollView.LayoutParams(-1, -2))
+        scroll.addView(page, ViewGroup.LayoutParams(-1, -2))
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
         navigation = LinearLayout(this).apply {
@@ -410,7 +411,7 @@ class MainActivity : Activity() {
             textSize = 14f
             setTextColor(TEXT)
             setHintTextColor(MUTED)
-            singleLine = true
+            isSingleLine = true
             setPadding(dp(14), dp(8), dp(14), dp(8))
             background = rounded(0xFF1B332A.toInt(), dp(12))
             layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -786,7 +787,7 @@ class MainActivity : Activity() {
             hint = "مثال: Blida أو Alger"
             setTextColor(TEXT)
             setHintTextColor(MUTED)
-            singleLine = true
+            isSingleLine = true
             layoutDirection = View.LAYOUT_DIRECTION_LTR
         }
         AlertDialog.Builder(this)
