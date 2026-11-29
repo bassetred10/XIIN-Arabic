@@ -1,6 +1,10 @@
 package com.athar.app
 
 import android.Manifest
+import android.animation.ValueAnimator
+import android.content.ComponentName
+import android.transition.AutoTransition
+import android.transition.TransitionManager
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -19,7 +23,6 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
-import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -36,6 +39,12 @@ import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
 import java.io.File
 import java.text.SimpleDateFormat
 import java.time.Duration
@@ -71,7 +80,9 @@ class MainActivity : Activity(), SensorEventListener {
     private var selectedSurah = 0
     private var surahJson: JSONObject? = null
     private var loadingSelectedSurah = false
-    private var quranPlayer: MediaPlayer? = null
+    private var mediaController: MediaController? = null
+    private var mediaControllerFuture: ListenableFuture<MediaController>? = null
+    private var pendingAudio: PendingAudio? = null
 
     private val dhikrItems = listOf(
         DhikrItem(
@@ -202,6 +213,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onResume() {
         super.onResume()
+        connectQuranController()
         val notificationsAllowed = Build.VERSION.SDK_INT < 33 ||
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         if (notificationsAllowed) {
@@ -239,8 +251,9 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     override fun onDestroy() {
-        try { quranPlayer?.release() } catch (_: Exception) {}
-        quranPlayer = null
+        mediaControllerFuture?.let { MediaController.releaseFuture(it) }
+        mediaControllerFuture = null
+        mediaController = null
         executor.shutdownNow()
         super.onDestroy()
     }
@@ -346,6 +359,9 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun renderTab() {
         if (!::page.isInitialized) return
+        if (page.childCount > 0) {
+            TransitionManager.beginDelayedTransition(page, AutoTransition().apply { duration = 190 })
+        }
         page.removeAllViews()
         renderNavigation()
         qiblaArrowView = null
@@ -361,99 +377,113 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun renderHome() {
-        addText(page, "أثر", 35f, TEXT, true, bottom = 2)
-        addText(page, "سكينة يومك تبدأ بذكر الله", 14f, MUTED, bottom = 10)
-        val date = SimpleDateFormat("EEEE، d MMMM", Locale("ar", "DZ")).format(Date())
+        val date = SimpleDateFormat("EEEE، d MMMM yyyy", Locale("ar", "DZ")).format(Date())
         val city = prayerData?.city ?: prefs.getString(KEY_CITY, "Blida") ?: "Blida"
-        addText(page, date + "  •  " + city, 12f, ACCENT, true, bottom = 14)
 
-        val welcome = card(page)
-        welcome.background = gradientDrawable(intArrayOf(0xFF1D4537.toInt(), 0xFF10271F.toInt()), dp(22))
-        addText(welcome, "وَاذْكُرْ رَبَّكَ إِذَا نَسِيتَ", 25f, CREAM, true, center = true, top = 3, bottom = 9)
-        addText(welcome, "وردٌ من القرآن، وذكرٌ يطمئن القلب، وصلاةٌ على النبي ﷺ.", 14f, 0xFFD4E0D7.toInt(), center = true)
+        val hero = card(page)
+        hero.background = gradientDrawable(intArrayOf(0xFF24533E.toInt(), 0xFF10291F.toInt()), dp(25))
+        addText(hero, "أثــــر", 32f, 0xFFF7EEDC.toInt(), true, center = true, bottom = 3)
+        addText(hero, "رفيق يومك إلى القرآن والذكر", 14f, 0xFFE0D7C0.toInt(), center = true, bottom = 9)
+        addText(hero, date, 12f, 0xFFD8BA78.toInt(), true, center = true)
+        addText(hero, city + " • الجزائر", 12f, 0xFFB8C9BC.toInt(), center = true, top = 3)
 
         val prayerCard = card(page)
-        prayerCard.background = gradientDrawable(intArrayOf(0xFF18392E.toInt(), 0xFF10271F.toInt()), dp(22))
-        addText(prayerCard, "الصلاة القادمة", 13f, MUTED, true, bottom = 5)
+        prayerCard.background = gradientDrawable(intArrayOf(0xFF1B3C30.toInt(), 0xFF10271F.toInt()), dp(23))
+        addText(prayerCard, "مواقيت الصلاة", 17f, TEXT, true, bottom = 5)
         if (prayerData == null) {
             addText(
                 prayerCard,
-                if (prayerLoading) "جارٍ تحديد مواقيت الصلاة..." else "فعّل موقعك لعرض المواقيت القريبة منك.",
-                16f, TEXT, true, center = true, top = 12, bottom = 12
+                if (prayerLoading) "جارٍ تحميل المواقيت..." else "حدد موقعك لعرض مواقيت مدينتك.",
+                16f, MUTED, center = true, top = 12, bottom = 12
             )
-            addButton(prayerCard, "تحديد موقعي الآن") { requestLocationAccess() }
+            addButton(prayerCard, "تحديد الموقع") { requestLocationAccess() }
             addButton(prayerCard, "اختيار المدينة يدوياً", secondary = true) { showCityDialog() }
         } else {
             val data = prayerData!!
             val next = nextPrayerInfo(data)
-            val nextEntry = data.prayers.firstOrNull { it.name == next.first }
-            addText(prayerCard, next.first, 31f, ACCENT, true, bottom = 2)
-            addText(
-                prayerCard,
-                (nextEntry?.time ?: "--:--") + "  •  متبقٍ " + next.second,
-                16f, TEXT, true, bottom = 13
-            )
+            val entry = data.prayers.firstOrNull { it.name == next.first }
+            addText(prayerCard, "الصلاة القادمة", 12f, MUTED, center = true, bottom = 3)
+            addText(prayerCard, next.first, 32f, 0xFFE6C77C.toInt(), true, center = true, bottom = 2)
+            addText(prayerCard, entry?.time ?: "--:--", 23f, TEXT, true, center = true, bottom = 4)
+            addText(prayerCard, "متبقٍ على الصلاة  •  " + next.second, 13f, 0xFFC6D6C8.toInt(), center = true, bottom = 12)
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
                 layoutDirection = View.LAYOUT_DIRECTION_RTL
             }
             data.prayers.forEach { prayer ->
-                val isNext = prayer.name == next.first
-                val cell = LinearLayout(this).apply {
+                val selected = prayer.name == next.first
+                val tile = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
-                    setPadding(dp(4), dp(12), dp(4), dp(12))
-                    background = rounded(if (isNext) 0xFF3D5A43.toInt() else 0xFF1B332A.toInt(), dp(13))
+                    setPadding(dp(2), dp(12), dp(2), dp(12))
+                    background = rounded(if (selected) 0xFF876B35.toInt() else 0xFF1A332A.toInt(), dp(14))
                 }
-                addText(cell, prayer.name, 11.5f, if (isNext) ACCENT else MUTED, true, center = true, bottom = 5)
-                addText(cell, prayer.time, 14f, TEXT, true, center = true)
-                row.addView(cell, LinearLayout.LayoutParams(0, dp(76), 1f).apply {
-                    leftMargin = dp(2)
-                    rightMargin = dp(2)
+                addText(tile, prayer.name, 11f, if (selected) 0xFFFFE7B4.toInt() else MUTED, true, center = true, bottom = 5)
+                addText(tile, prayer.time, 13f, TEXT, true, center = true)
+                row.addView(tile, LinearLayout.LayoutParams(0, dp(72), 1f).apply {
+                    leftMargin = dp(2); rightMargin = dp(2)
                 })
             }
             prayerCard.addView(row, LinearLayout.LayoutParams(-1, -2))
             addButton(prayerCard, "تحديث موقعي والمواقيت", secondary = true) { requestLocationAccess() }
-            addButton(prayerCard, "تغيير المدينة", secondary = true) { showCityDialog() }
+        }
+
+        addText(page, "مساحات أثر", 20f, TEXT, true, top = 7, bottom = 8)
+        val shortcuts = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        val quick = listOf(
+            Triple("القرآن", "۞", 1),
+            Triple("الأذكار", "✧", 2),
+            Triple("القبلة", "⌖", 3)
+        )
+        quick.forEach { item ->
+            val tile = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(5), dp(13), dp(5), dp(13))
+                background = rounded(0xFF17372C.toInt(), dp(17))
+                setOnClickListener { currentTab = item.third; renderTab() }
+            }
+            addText(tile, item.second, 27f, 0xFFE3C47C.toInt(), true, center = true, bottom = 5)
+            addText(tile, item.first, 13f, TEXT, true, center = true)
+            shortcuts.addView(tile, LinearLayout.LayoutParams(0, dp(94), 1f).apply {
+                leftMargin = dp(4); rightMargin = dp(4)
+            })
+        }
+        page.addView(shortcuts, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(13) })
+
+        val reading = card(page)
+        reading.background = gradientDrawable(intArrayOf(0xFF34442F.toInt(), 0xFF1D3027.toInt()), dp(22))
+        addText(reading, "ورد القرآن", 18f, 0xFFE6C77C.toInt(), true, bottom = 5)
+        val lastSurah = prefs.getInt(KEY_LAST_SURAH, 0)
+        addText(
+            reading,
+            if (lastSurah in 1..114) "آخر قراءة محفوظة • السورة رقم " + lastSurah else "افتح المصحف وابدأ وردك اليوم.",
+            13f, 0xFFE1E4D7.toInt(), bottom = 8
+        )
+        addButton(reading, if (lastSurah in 1..114) "متابعة القراءة" else "افتح المصحف") {
+            currentTab = 1
+            if (lastSurah in 1..114) openSurah(lastSurah) else renderTab()
         }
 
         val salawat = card(page)
-        salawat.background = gradientDrawable(intArrayOf(0xFF3D3827.toInt(), 0xFF242B21.toInt()), dp(22))
-        addText(salawat, "الصلاة على النبي ﷺ", 19f, ACCENT, true, center = true, bottom = 8)
+        salawat.background = gradientDrawable(intArrayOf(0xFF51452D.toInt(), 0xFF292F25.toInt()), dp(22))
+        addText(salawat, "الصلاة على النبي ﷺ", 18f, 0xFFE6C77C.toInt(), true, center = true, bottom = 7)
         addText(
             salawat,
             "اللَّهُمَّ صَلِّ عَلَى مُحَمَّدٍ وَعَلَى آلِ مُحَمَّدٍ، كَمَا صَلَّيْتَ عَلَى إِبْرَاهِيمَ وَعَلَى آلِ إِبْرَاهِيمَ، إِنَّكَ حَمِيدٌ مَجِيدٌ.",
-            19f, CREAM, center = true, bottom = 10
+            18f, CREAM, center = true, bottom = 8
         )
-        addText(salawat, "صلوات اليوم  •  " + getCount("salawat"), 14f, ACCENT, true, center = true, bottom = 7)
+        addText(salawat, "صلوات اليوم  •  " + getCount("salawat"), 13f, 0xFFE6C77C.toInt(), true, center = true, bottom = 7)
         addButton(salawat, "صلِّ على النبي ﷺ") {
             incrementCount("salawat")
             renderTab()
         }
-
-        val shortcuts = card(page)
-        addText(shortcuts, "مساحتك اليومية", 19f, TEXT, true, bottom = 4)
-        addText(shortcuts, "تابع ما ينفع يومك من مكان واحد.", 13f, MUTED, bottom = 9)
-        val lastSurah = prefs.getInt(KEY_LAST_SURAH, 0)
-        if (lastSurah in 1..114) {
-            addButton(shortcuts, "متابعة آخر قراءة • السورة " + lastSurah, secondary = true) {
-                currentTab = 1
-                openSurah(lastSurah)
-            }
-        }
-        addButton(shortcuts, "افتح القرآن الكريم") {
-            currentTab = 1
-            renderTab()
-        }
-        addButton(shortcuts, "الأذكار والمسبحة", secondary = true) {
-            currentTab = 2
-            renderTab()
-        }
-        addButton(shortcuts, "اتجاه القبلة", secondary = true) {
-            currentTab = 3
-            renderTab()
-        }
-        addText(page, "أثر  •  رفيقك للقرآن والذكر والصلاة", 11f, MUTED, center = true, top = 5)
+        addText(page, "أثر  •  سكينة، تلاوة، وذكر", 11f, MUTED, center = true, top = 4)
     }
 
     private fun nextPrayerInfo(data: PrayerData): Pair<String, String> {
@@ -475,8 +505,11 @@ class MainActivity : Activity(), SensorEventListener {
             renderSelectedSurah(surahJson!!)
             return
         }
-        addText(page, "القرآن الكريم", 26f, TEXT, true, bottom = 5)
-        addText(page, "اقرأ بتدبّر، واستمع إلى التلاوة بصوت مشاري العفاسي.", 13f, MUTED, bottom = 15)
+        addText(page, "المصحف الشريف", 30f, TEXT, true, bottom = 3)
+        addText(page, "اقرأ من موضعك، واختر القارئ الذي ترتاح لتلاوته.", 14f, MUTED, bottom = 10)
+        val selectedReciter = currentReciterName()
+        addButton(page, "القارئ • " + selectedReciter + "   تغيير", secondary = true) { showReciterPicker() }
+        addText(page, "السور • 114 سورة", 13f, ACCENT, true, top = 9, bottom = 8)
         if (loadingSelectedSurah) {
             addText(page, "جارٍ فتح السورة...", 15f, ACCENT, center = true, top = 20)
             return
@@ -616,136 +649,213 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun renderSelectedSurah(data: JSONObject) {
-        val name = data.optString("name", "السورة")
         addButton(page, "رجوع إلى فهرس السور", secondary = true) {
             selectedSurah = 0
             surahJson = null
             renderTab()
         }
-        addText(page, name, 26f, ACCENT, true, center = true, top = 14, bottom = 6)
-        addText(page, data.optString("englishName") + " • " + data.optInt("numberOfAyahs") + " آية", 12f, MUTED, center = true, bottom = 15)
-        addText(page, "الرسم العثماني", 11f, MUTED, center = true, bottom = 12)
-        addButton(page, "استمع إلى السورة كاملة • مشاري العفاسي") {
-            playSurah(data.optInt("number"))
-        }
-        addButton(page, "إيقاف التلاوة", secondary = true) { stopQuranAudio() }
+        val name = data.optString("name", "السورة")
+        val number = data.optInt("number")
         val ayahs = data.optJSONArray("ayahs") ?: JSONArray()
-        for (i in 0 until ayahs.length()) {
-            val ayah = ayahs.optJSONObject(i) ?: continue
-            val item = card(page, compact = true)
-            val verseText = TextView(this).apply {
-                text = ayah.optString("text")
-                textSize = 23f
-                setTextColor(CREAM)
-                gravity = Gravity.CENTER
-                textDirection = View.TEXT_DIRECTION_RTL
-                typeface = Typeface.create("serif", Typeface.NORMAL)
-                setLineSpacing(dp(9).toFloat(), 1.1f)
-                setPadding(dp(4), dp(8), dp(4), dp(10))
-            }
-            item.addView(verseText, LinearLayout.LayoutParams(-1, -2))
-            val actions = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                layoutDirection = View.LAYOUT_DIRECTION_RTL
-            }
-            addText(actions, "آية " + ayah.optInt("numberInSurah"), 11f, MUTED)
-            val play = TextView(this).apply {
-                text = "▶ استمع"
-                textSize = 12f
-                gravity = Gravity.CENTER
-                setTextColor(ACCENT)
-                setPadding(dp(12), dp(7), dp(12), dp(7))
-                background = rounded(0xFF29483B.toInt(), dp(10))
-                setOnClickListener { playAyah(ayah.optInt("number")) }
-            }
-            actions.addView(play, LinearLayout.LayoutParams(-2, dp(38)).apply { marginStart = dp(8) })
-            item.addView(actions, LinearLayout.LayoutParams(-1, -2))
+
+        val header = card(page)
+        header.background = gradientDrawable(intArrayOf(0xFF264E3C.toInt(), 0xFF10271F.toInt()), dp(22))
+        addText(header, "المصحف الشريف", 12f, 0xFFCAD8C7.toInt(), center = true, bottom = 4)
+        addText(header, name, 31f, 0xFFE6C77C.toInt(), true, center = true, bottom = 4)
+        addText(header, data.optString("englishName") + "  •  " + ayahs.length() + " آية", 13f, TEXT, center = true, bottom = 8)
+        val reciter = currentReciterName()
+        addButton(header, "▶  استمع إلى السورة كاملة • " + reciter) { playSurah(number) }
+        addButton(header, "إيقاف التلاوة", secondary = true) { stopQuranAudio() }
+
+        val fontSize = prefs.getInt(KEY_QURAN_FONT_SIZE, 27).coerceIn(22, 38)
+        val tools = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
         }
-        addText(page, "النص من AlQuran Cloud، ويُعرض كما ورد دون تعديل.", 11f, MUTED, center = true, top = 12)
+        val smaller = addButton(tools, "A−", secondary = true) {
+            prefs.edit().putInt(KEY_QURAN_FONT_SIZE, (fontSize - 2).coerceAtLeast(22)).apply()
+            renderTab()
+        }
+        val bigger = addButton(tools, "A+", secondary = true) {
+            prefs.edit().putInt(KEY_QURAN_FONT_SIZE, (fontSize + 2).coerceAtMost(38)).apply()
+            renderTab()
+        }
+        smaller.layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply { rightMargin = dp(4) }
+        bigger.layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(4) }
+        page.addView(tools, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+
+        val reader = card(page)
+        reader.background = rounded(0xFF172F27.toInt(), dp(21))
+        addText(reader, "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ", 22f, 0xFFE2C986.toInt(), true, center = true, top = 4, bottom = 17)
+        val text = buildString {
+            for (i in 0 until ayahs.length()) {
+                val ayah = ayahs.optJSONObject(i) ?: continue
+                append(ayah.optString("text"))
+                append("  ۞  ")
+            }
+        }.trim()
+        val mushafText = TextView(this).apply {
+            this.text = text
+            textSize = fontSize.toFloat()
+            setTextColor(CREAM)
+            gravity = Gravity.CENTER
+            textDirection = View.TEXT_DIRECTION_RTL
+            typeface = Typeface.create("serif", Typeface.NORMAL)
+            setLineSpacing(dp(15).toFloat(), 1.23f)
+            setPadding(dp(4), dp(7), dp(4), dp(12))
+            textIsSelectable = true
+        }
+        reader.addView(mushafText, LinearLayout.LayoutParams(-1, -2))
+        addText(reader, "صدق الله العظيم", 16f, 0xFFE2C986.toInt(), true, center = true, top = 12, bottom = 4)
+        addText(page, "النص العثماني من AlQuran Cloud. التلاوة الصوتية تعمل في الخلفية ويمكن التحكم بها من إشعار الوسائط.", 12f, MUTED, center = true, top = 8)
+    }
+
+    private data class PendingAudio(val url: String, val title: String, val artist: String)
+
+    private fun connectQuranController() {
+        if (mediaController != null || mediaControllerFuture != null) return
+        val token = SessionToken(this, ComponentName(this, QuranPlaybackService::class.java))
+        val future = MediaController.Builder(this, token).buildAsync()
+        mediaControllerFuture = future
+        future.addListener({
+            try {
+                val controller = future.get()
+                mediaController = controller
+                pendingAudio?.let {
+                    pendingAudio = null
+                    startQuranItem(it)
+                }
+            } catch (e: Exception) {
+                mediaControllerFuture = null
+                Toast.makeText(this, "تعذر الاتصال بمشغل القرآن.", Toast.LENGTH_LONG).show()
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun playQuranUrl(url: String, title: String, artist: String) {
+        val request = PendingAudio(url, title, artist)
+        val controller = mediaController
+        if (controller == null) {
+            pendingAudio = request
+            connectQuranController()
+            Toast.makeText(this, "جارٍ تجهيز مشغل التلاوة...", Toast.LENGTH_SHORT).show()
+            return
+        }
+        startQuranItem(request)
+    }
+
+    private fun startQuranItem(request: PendingAudio) {
+        val controller = mediaController ?: return
+        try {
+            val item = MediaItem.Builder()
+                .setUri(request.url)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(request.title)
+                        .setArtist(request.artist)
+                        .setDisplayTitle(request.title)
+                        .build()
+                )
+                .build()
+            controller.setMediaItem(item)
+            controller.prepare()
+            controller.play()
+        } catch (e: Exception) {
+            Toast.makeText(this, "تعذر تشغيل التلاوة. تحقق من الاتصال.", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun playAyah(number: Int) {
-        if (number <= 0) return
-        try {
-            quranPlayer?.release()
-            quranPlayer = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                setDataSource("https://cdn.islamic.network/quran/audio/128/ar.alafasy/" + number + ".mp3")
-                setOnPreparedListener { player ->
-                    player.start()
-                    Toast.makeText(this@MainActivity, "تلاوة مشاري العفاسي", Toast.LENGTH_SHORT).show()
-                }
-                setOnErrorListener { _, _, _ ->
-                    Toast.makeText(this@MainActivity, "تعذر تشغيل التلاوة. تحقق من الإنترنت.", Toast.LENGTH_LONG).show()
-                    true
-                }
-                prepareAsync()
-            }
-        } catch (_: Exception) {
-            Toast.makeText(this, "تعذر تشغيل التلاوة.", Toast.LENGTH_LONG).show()
-        }
+        if (number !in 1..6236) return
+        playQuranUrl(
+            "https://cdn.islamic.network/quran/audio/128/ar.alafasy/" + number + ".mp3",
+            "آية رقم " + number,
+            "مشاري راشد العفاسي"
+        )
     }
 
     private fun playSurah(number: Int) {
         if (number !in 1..114) return
-        try {
-            quranPlayer?.release()
-            val player = MediaPlayer()
-            quranPlayer = player
-            player.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-            )
-            player.setDataSource(
-                "https://cdn.islamic.network/quran/audio-surah/128/ar.alafasy/" + number + ".mp3"
-            )
-            player.setOnPreparedListener {
-                it.start()
-                Toast.makeText(this, "تلاوة السورة كاملة • مشاري العفاسي", Toast.LENGTH_SHORT).show()
-            }
-            player.setOnCompletionListener {
-                try { it.release() } catch (_: Exception) {}
-                if (quranPlayer === it) quranPlayer = null
-            }
-            player.setOnErrorListener { _, _, _ ->
-                Toast.makeText(this, "تعذر تشغيل السورة. تحقق من الإنترنت.", Toast.LENGTH_LONG).show()
-                true
-            }
-            player.prepareAsync()
-        } catch (_: Exception) {
-            Toast.makeText(this, "تعذر تشغيل التلاوة.", Toast.LENGTH_LONG).show()
-        }
+        val edition = prefs.getString(KEY_QURAN_RECITER, "ar.alafasy") ?: "ar.alafasy"
+        val reciter = currentReciterName()
+        val url = "https://cdn.islamic.network/quran/audio-surah/128/" + edition + "/" + number + ".mp3"
+        playQuranUrl(url, "سورة رقم " + number, reciter)
     }
 
     private fun stopQuranAudio() {
-        try { quranPlayer?.stop() } catch (_: Exception) {}
-        try { quranPlayer?.release() } catch (_: Exception) {}
-        quranPlayer = null
+        try {
+            mediaController?.stop()
+            mediaController?.clearMediaItems()
+        } catch (_: Exception) {
+        }
     }
+
+    private fun toggleQuranPlayback() {
+        val controller = mediaController ?: return
+        if (controller.isPlaying) controller.pause() else controller.play()
+    }
+
+    private data class ReciterOption(val id: String, val name: String)
+
+    private fun reciters(): List<ReciterOption> = listOf(
+        ReciterOption("ar.alafasy", "مشاري راشد العفاسي"),
+        ReciterOption("ar.sudais", "عبدالرحمن السديس"),
+        ReciterOption("ar.shuraim", "سعود الشريم"),
+        ReciterOption("ar.abdulbasit", "عبد الباسط عبد الصمد"),
+        ReciterOption("ar.husary", "محمود خليل الحصري"),
+        ReciterOption("ar.minshawi", "محمد صديق المنشاوي")
+    )
+
+    private fun currentReciterName(): String {
+        val id = prefs.getString(KEY_QURAN_RECITER, "ar.alafasy") ?: "ar.alafasy"
+        return reciters().firstOrNull { it.id == id }?.name ?: "مشاري راشد العفاسي"
+    }
+
+    private fun showReciterPicker() {
+        val items = reciters()
+        val selected = items.indexOfFirst {
+            it.id == (prefs.getString(KEY_QURAN_RECITER, "ar.alafasy") ?: "ar.alafasy")
+        }.coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("اختر القارئ")
+            .setSingleChoiceItems(items.map { it.name }.toTypedArray(), selected) { dialog, which ->
+                prefs.edit().putString(KEY_QURAN_RECITER, items[which].id).apply()
+                dialog.dismiss()
+                renderTab()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+
 
     private fun renderAzkar() {
         addText(page, "الأذكار", 27f, TEXT, true, bottom = 5)
         addText(page, "اجعل لسانك رطباً بذكر الله، وخذ وردك على مهل.", 13f, MUTED, bottom = 15)
 
         val tasbih = card(page)
-        addText(tasbih, "المسبحة الرقمية", 18f, ACCENT, true, bottom = 5)
-        addText(tasbih, "عدد تسبيحاتك اليوم: " + getCount("tasbih"), 14f, TEXT, true, center = true, bottom = 8)
-        addButton(tasbih, "سبحان الله • اضغط للتسبيح") {
+        tasbih.background = gradientDrawable(intArrayOf(0xFF1E4435.toInt(), 0xFF0F271F.toInt()), dp(24))
+        addText(tasbih, "المسبحة التفاعلية", 20f, 0xFFE6C77C.toInt(), true, center = true, bottom = 3)
+        addText(tasbih, "المس الخرز للتسبيح", 13f, MUTED, center = true, bottom = 5)
+        val counter = addText(tasbih, getCount("tasbih").toString(), 38f, TEXT, true, center = true, bottom = 2)
+        addText(tasbih, "تسبيحة اليوم", 12f, MUTED, center = true, bottom = 7)
+        val beads = Tasbih3DView(this)
+        beads.contentDescription = "مسبحة ثلاثية الأبعاد، المس للتسبيح"
+        beads.onBeadPressed = {
             incrementCount("tasbih")
-            renderTab()
+            counter.text = getCount("tasbih").toString()
         }
-        addButton(tasbih, "تصفير العداد", secondary = true) {
+        tasbih.addView(beads, LinearLayout.LayoutParams(-1, dp(235)).apply {
+            topMargin = dp(2)
+            bottomMargin = dp(8)
+        })
+        val reset = addButton(tasbih, "إعادة ضبط عدّاد اليوم", secondary = true) {
             prefs.edit().putInt("tasbih_" + LocalDate.now(), 0).apply()
-            renderTab()
+            counter.text = "0"
+            beads.setCounter(0)
         }
+        beads.setCounter(getCount("tasbih"))
 
         val salawat = card(page)
         addText(salawat, "الصلاة على النبي ﷺ", 18f, ACCENT, true, bottom = 8)
@@ -882,18 +992,25 @@ class MainActivity : Activity(), SensorEventListener {
         addButton(salawatReminder, "اختيار وقت التذكير • " + salawatTime, secondary = true) { showSalawatTimePicker() }
 
         val audio = card(page)
-        addText(audio, "صوت الأذان", 17f, TEXT, true, bottom = 5)
-        addText(audio, "تسجيل جديد مدته دقيقة و42 ثانية، منشور بترخيص CC0. يحتاج إلى الإنترنت عند تشغيله.", 13f, MUTED, bottom = 8)
-        addButton(audio, "استمع إلى الأذان") { playAdhanTest() }
+        addText(audio, "أصوات الأذان", 19f, TEXT, true, bottom = 5)
+        addText(audio, "اختر الأذان الذي تفضّله، ثم جرّب صوته قبل اعتماده لمواقيت الصلاة.", 13f, MUTED, bottom = 8)
+        addButton(audio, "اختيار صوت الأذان • " + currentAdhanName()) { showAdhanPicker() }
+        addButton(audio, "تجربة الأذان المختار") { playAdhanTest() }
         addButton(audio, "إيقاف الأذان", secondary = true) { stopAdhan() }
+
+        val recitation = card(page)
+        addText(recitation, "قارئ القرآن", 18f, TEXT, true, bottom = 5)
+        addText(recitation, currentReciterName(), 14f, ACCENT, true, bottom = 7)
+        addButton(recitation, "تغيير القارئ") { showReciterPicker() }
 
         val sources = card(page)
         addText(sources, "المصادر والخصوصية", 17f, TEXT, true, bottom = 7)
         addText(sources, "القرآن والتلاوة: AlQuran Cloud • الرسم العثماني، وتلاوة مشاري العفاسي.", 12.5f, MUTED, bottom = 7)
         addText(sources, "المواقيت: AlAdhan API • طريقة الحساب 19 للجزائر. قد تختلف دقائق عن توقيت المسجد المحلي.", 12.5f, MUTED, bottom = 7)
-        addText(sources, "الأذان: Muslim calling to prayer.ogg • Aishatu98 • CC0 1.0.", 12.5f, MUTED, bottom = 7)
+        addText(sources, "الأذان: تسجيل المسجد النبوي • ejaz215 • CC BY 3.0؛ Beautiful adhan • Adam-synagda • CC0؛ Azan.ogg • Andrewler • CC BY-SA 4.0.", 12.5f, MUTED, bottom = 7)
+        addText(sources, "مصدر القرآن: AlQuran Cloud CDN. يعمل بث التلاوة عبر الإنترنت. تشغيل السورة الكاملة يستمر بالخلفية من خلال خدمة وسائط Android.", 12.5f, MUTED, bottom = 7)
         addText(sources, "لا يوجد حساب أو تتبّع خلفي. يُطلب الموقع أثناء الاستخدام فقط، وتُحفظ إحداثياته على الجهاز وتُرسل لحساب المواقيت عند الحاجة.", 12.5f, MUTED)
-        addText(page, "أثر • الإصدار 1.1.0", 11f, MUTED, center = true, top = 8)
+        addText(page, "أثر • الإصدار 1.2.0", 11f, MUTED, center = true, top = 8)
     }
 
     private fun refreshPrayerTimes() {
@@ -1182,6 +1299,57 @@ class MainActivity : Activity(), SensorEventListener {
         Toast.makeText(this, "تم إيقاف تنبيهات الصلاة.", Toast.LENGTH_SHORT).show()
     }
 
+    private data class AdhanOption(val id: String, val name: String, val url: String, val attribution: String)
+
+    private fun adhanOptions() = listOf(
+        AdhanOption(
+            "madinah",
+            "المسجد النبوي • ejaz215",
+            "https://upload.wikimedia.org/wikipedia/commons/7/7c/33937_ejaz215_call-to-prayer-from-the-prophet-s-mo.ogg",
+            "ejaz215 • CC BY 3.0"
+        ),
+        AdhanOption(
+            "beautiful",
+            "أذان جميل • Adam-synagda",
+            "https://upload.wikimedia.org/wikipedia/commons/b/b0/Beautiful_adhan.ogg",
+            "Adam-synagda • CC0 1.0"
+        ),
+        AdhanOption(
+            "azan",
+            "الأذان • Andrewler",
+            "https://upload.wikimedia.org/wikipedia/commons/8/86/Azan.ogg",
+            "Andrewler • CC BY-SA 4.0"
+        )
+    )
+
+    private fun currentAdhanOption(): AdhanOption {
+        val selected = prefs.getString(KEY_ADHAN_ID, "madinah") ?: "madinah"
+        return adhanOptions().firstOrNull { it.id == selected } ?: adhanOptions().first()
+    }
+
+    private fun currentAdhanName(): String = currentAdhanOption().name
+
+    private fun showAdhanPicker() {
+        val items = adhanOptions()
+        val selected = items.indexOfFirst { it.id == currentAdhanOption().id }.coerceAtLeast(0)
+        val labels = items.map { it.name + "\n" + it.attribution }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("اختيار صوت الأذان")
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                val choice = items[which]
+                prefs.edit()
+                    .putString(KEY_ADHAN_ID, choice.id)
+                    .putString(KEY_ADHAN_URL, choice.url)
+                    .putString(KEY_ADHAN_CREDIT, choice.attribution)
+                    .apply()
+                dialog.dismiss()
+                renderTab()
+                Toast.makeText(this, "تم اختيار " + choice.name, Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
     private fun playAdhanTest() {
         val intent = Intent(this, PrayerAlarmService::class.java).apply {
             action = PrayerAlarmService.ACTION_TEST
@@ -1280,12 +1448,18 @@ class MainActivity : Activity(), SensorEventListener {
             text = label
             textSize = 15f
             gravity = Gravity.CENTER
-            setTextColor(if (secondary) ACCENT else BG)
+            setTextColor(if (secondary) 0xFFE4C984.toInt() else 0xFF10251D.toInt())
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(14), dp(14), dp(14), dp(14))
             minHeight = dp(52)
-            background = rounded(if (secondary) 0xFF29483B.toInt() else ACCENT, dp(15))
-            setOnClickListener { action() }
+            background = rounded(if (secondary) 0xFF24483A.toInt() else 0xFFE3C47C.toInt(), dp(17))
+            elevation = dp(1).toFloat()
+            setOnClickListener {
+                animate().scaleX(0.985f).scaleY(0.985f).setDuration(70).withEndAction {
+                    animate().scaleX(1f).scaleY(1f).setDuration(110).start()
+                    action()
+                }.start()
+            }
         }
         parent.addView(view, LinearLayout.LayoutParams(-1, -2).apply {
             topMargin = dp(5)
@@ -1332,6 +1506,11 @@ class MainActivity : Activity(), SensorEventListener {
         const val KEY_LATITUDE = "saved_latitude"
         const val KEY_LONGITUDE = "saved_longitude"
         const val KEY_SETUP_COMPLETE = "first_run_setup_complete"
+        const val KEY_QURAN_RECITER = "quran_reciter"
+        const val KEY_QURAN_FONT_SIZE = "quran_font_size"
+        const val KEY_ADHAN_ID = "adhan_id"
+        const val KEY_ADHAN_URL = "adhan_url"
+        const val KEY_ADHAN_CREDIT = "adhan_credit"
         private const val REQUEST_NOTIFICATIONS = 702
         private const val REQUEST_LOCATION = 703
 

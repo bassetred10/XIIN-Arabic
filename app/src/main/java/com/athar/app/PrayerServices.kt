@@ -540,7 +540,9 @@ class PrayerAlarmService : Service() {
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
-            audio.setDataSource(ADHAN_URL)
+            val chosenUrl = getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+                .getString(MainActivity.KEY_ADHAN_URL, DEFAULT_ADHAN_URL) ?: DEFAULT_ADHAN_URL
+            audio.setDataSource(chosenUrl)
             audio.setOnPreparedListener { it.start() }
             audio.setOnCompletionListener { stopSelf() }
             audio.setOnErrorListener { _, _, _ ->
@@ -581,7 +583,7 @@ class PrayerAlarmService : Service() {
         const val EXTRA_TIME = "extra_time"
         private const val NOTIFICATION_ID = 501
         private const val CHANNEL_ID = "athar_adhan"
-        private const val ADHAN_URL =
-            "https://upload.wikimedia.org/wikipedia/commons/a/a9/Muslim_calling_to_prayer.ogg"
+        private const val DEFAULT_ADHAN_URL =
+            "https://upload.wikimedia.org/wikipedia/commons/7/7c/33937_ejaz215_call-to-prayer-from-the-prophet-s-mo.ogg"
     }
 }

@@ -10,4 +10,7 @@
         <item name="android:windowBackground">#081A15</item>
         <item name="android:windowLightNavigationBar">false</item>
     </style>
+    <style name="AppTheme.Splash" parent="@style/AppTheme">
+        <item name="android:windowBackground">#081A15</item>
+    </style>
 </resources>
