@@ -5,7 +5,9 @@
 
     <application
         android:allowBackup="false"
-        android:label="XIIN Arabic"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
 
@@ -22,7 +24,7 @@
             android:name=".DiscordTranslationService"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
             android:exported="true"
-            android:label="ترجمة ديسكورد — XIIN Arabic">
+            android:label="@string/service_label">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
             </intent-filter>
