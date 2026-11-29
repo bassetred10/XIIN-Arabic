@@ -1,6 +1,8 @@
 name: Build Athar Android APK
 
 on:
+  push:
+    branches: [master, main]
   workflow_dispatch:
 
 jobs:
