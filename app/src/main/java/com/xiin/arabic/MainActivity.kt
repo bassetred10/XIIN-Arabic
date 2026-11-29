@@ -3,6 +3,7 @@ package com.athar.app
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -138,10 +139,15 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (prefs.getBoolean(KEY_NOTIFICATIONS, false) &&
-            (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
-        ) {
-            prayerData?.let { PrayerScheduler.schedule(this, it) }
+        val notificationsAllowed = Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        if (notificationsAllowed) {
+            if (prefs.getBoolean(KEY_NOTIFICATIONS, false)) {
+                prayerData?.let { PrayerScheduler.schedule(this, it) }
+            }
+            if (prefs.getBoolean(KEY_SALAWAT_REMINDER, false)) {
+                SalawatReminderScheduler.schedule(this)
+            }
         }
     }
 
@@ -161,10 +167,19 @@ class MainActivity : Activity() {
         if (requestCode == REQUEST_NOTIFICATIONS) {
             val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
             if (granted) {
-                askForExactAlarm()
+                if (prefs.getBoolean(KEY_NOTIFICATIONS, false)) askForExactAlarm()
+                if (prefs.getBoolean(KEY_SALAWAT_REMINDER, false)) {
+                    SalawatReminderScheduler.schedule(this)
+                }
+                renderTab()
             } else {
-                prefs.edit().putBoolean(KEY_NOTIFICATIONS, false).apply()
-                Toast.makeText(this, "لم يتم تفعيل إشعارات الصلاة", Toast.LENGTH_LONG).show()
+                prefs.edit()
+                    .putBoolean(KEY_NOTIFICATIONS, false)
+                    .putBoolean(KEY_SALAWAT_REMINDER, false)
+                    .apply()
+                PrayerScheduler.cancel(this)
+                SalawatReminderScheduler.cancel(this)
+                Toast.makeText(this, "لم يتم تفعيل الإشعارات", Toast.LENGTH_LONG).show()
                 renderTab()
             }
         }
@@ -300,6 +315,13 @@ class MainActivity : Activity() {
         val shortcuts = card(page)
         addText(shortcuts, "وردك اليوم", 18f, TEXT, true, bottom = 5)
         addText(shortcuts, "قرآن تتلوه، وذكر يطمئن قلبك، وخطوة ثابتة كل يوم.", 13f, MUTED, bottom = 10)
+        val lastSurah = prefs.getInt(KEY_LAST_SURAH, 0)
+        if (lastSurah in 1..114) {
+            addButton(shortcuts, "متابعة آخر قراءة • السورة رقم " + lastSurah, secondary = true) {
+                currentTab = 1
+                openSurah(lastSurah)
+            }
+        }
         addButton(shortcuts, "افتح القرآن") {
             currentTab = 1
             renderTab()
@@ -444,6 +466,7 @@ class MainActivity : Activity() {
 
     private fun openSurah(number: Int) {
         if (loadingSelectedSurah) return
+        prefs.edit().putInt(KEY_LAST_SURAH, number).apply()
         selectedSurah = number
         surahJson = null
         loadingSelectedSurah = true
@@ -479,6 +502,10 @@ class MainActivity : Activity() {
         addText(page, name, 26f, ACCENT, true, center = true, top = 14, bottom = 6)
         addText(page, data.optString("englishName") + " • " + data.optInt("numberOfAyahs") + " آية", 12f, MUTED, center = true, bottom = 15)
         addText(page, "الرسم العثماني", 11f, MUTED, center = true, bottom = 12)
+        addButton(page, "استمع إلى السورة كاملة • مشاري العفاسي") {
+            playSurah(data.optInt("number"))
+        }
+        addButton(page, "إيقاف التلاوة", secondary = true) { stopQuranAudio() }
         val ayahs = data.optJSONArray("ayahs") ?: JSONArray()
         for (i in 0 until ayahs.length()) {
             val ayah = ayahs.optJSONObject(i) ?: continue
@@ -542,9 +569,60 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun playSurah(number: Int) {
+        if (number !in 1..114) return
+        try {
+            quranPlayer?.release()
+            val player = MediaPlayer()
+            quranPlayer = player
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            player.setDataSource(
+                "https://cdn.islamic.network/quran/audio-surah/128/ar.alafasy/" + number + ".mp3"
+            )
+            player.setOnPreparedListener {
+                it.start()
+                Toast.makeText(this, "تلاوة السورة كاملة • مشاري العفاسي", Toast.LENGTH_SHORT).show()
+            }
+            player.setOnCompletionListener {
+                try { it.release() } catch (_: Exception) {}
+                if (quranPlayer === it) quranPlayer = null
+            }
+            player.setOnErrorListener { _, _, _ ->
+                Toast.makeText(this, "تعذر تشغيل السورة. تحقق من الإنترنت.", Toast.LENGTH_LONG).show()
+                true
+            }
+            player.prepareAsync()
+        } catch (_: Exception) {
+            Toast.makeText(this, "تعذر تشغيل التلاوة.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun stopQuranAudio() {
+        try { quranPlayer?.stop() } catch (_: Exception) {}
+        try { quranPlayer?.release() } catch (_: Exception) {}
+        quranPlayer = null
+    }
+
     private fun renderAzkar() {
         addText(page, "الأذكار", 27f, TEXT, true, bottom = 5)
         addText(page, "اجعل لسانك رطباً بذكر الله، وخذ وردك على مهل.", 13f, MUTED, bottom = 15)
+
+        val tasbih = card(page)
+        addText(tasbih, "المسبحة الرقمية", 18f, ACCENT, true, bottom = 5)
+        addText(tasbih, "عدد تسبيحاتك اليوم: " + getCount("tasbih"), 14f, TEXT, true, center = true, bottom = 8)
+        addButton(tasbih, "سبحان الله • اضغط للتسبيح") {
+            incrementCount("tasbih")
+            renderTab()
+        }
+        addButton(tasbih, "تصفير العداد", secondary = true) {
+            prefs.edit().putInt("tasbih_" + LocalDate.now(), 0).apply()
+            renderTab()
+        }
 
         val salawat = card(page)
         addText(salawat, "الصلاة على النبي ﷺ", 18f, ACCENT, true, bottom = 8)
@@ -601,6 +679,25 @@ class MainActivity : Activity() {
             if (enabled) disablePrayerAlerts() else enablePrayerAlerts()
         }
         addText(alerts, "لأفضل دقة، اسمح بالمنبّهات الدقيقة وإظهار الإشعارات من إعدادات Android.", 11f, MUTED, top = 8)
+
+        val salawatReminder = card(page)
+        addText(salawatReminder, "تذكير الصلاة على النبي ﷺ", 17f, TEXT, true, bottom = 5)
+        val salawatEnabled = prefs.getBoolean(KEY_SALAWAT_REMINDER, false)
+        val salawatHour = prefs.getInt(KEY_SALAWAT_HOUR, 10)
+        val salawatMinute = prefs.getInt(KEY_SALAWAT_MINUTE, 0)
+        val salawatTime = String.format(Locale.US, "%02d:%02d", salawatHour, salawatMinute)
+        addText(
+            salawatReminder,
+            if (salawatEnabled) "التذكير اليومي مفعّل • " + salawatTime
+            else "اختر وقتاً يصلك فيه تذكير يومي بالصلاة على النبي ﷺ.",
+            13f, MUTED, bottom = 8
+        )
+        addButton(salawatReminder, if (salawatEnabled) "إيقاف التذكير اليومي" else "تفعيل التذكير اليومي") {
+            toggleSalawatReminder()
+        }
+        addButton(salawatReminder, "اختيار وقت التذكير • " + salawatTime, secondary = true) {
+            showSalawatTimePicker()
+        }
 
         val audio = card(page)
         addText(audio, "صوت الأذان", 17f, TEXT, true, bottom = 5)
@@ -671,6 +768,47 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("إلغاء", null)
             .show()
+    }
+
+    private fun toggleSalawatReminder() {
+        val enabled = prefs.getBoolean(KEY_SALAWAT_REMINDER, false)
+        if (enabled) {
+            prefs.edit().putBoolean(KEY_SALAWAT_REMINDER, false).apply()
+            SalawatReminderScheduler.cancel(this)
+            Toast.makeText(this, "تم إيقاف التذكير اليومي.", Toast.LENGTH_SHORT).show()
+        } else {
+            prefs.edit().putBoolean(KEY_SALAWAT_REMINDER, true).apply()
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+                return
+            }
+            SalawatReminderScheduler.schedule(this)
+            Toast.makeText(this, "تم تفعيل التذكير اليومي.", Toast.LENGTH_SHORT).show()
+        }
+        renderTab()
+    }
+
+    private fun showSalawatTimePicker() {
+        val hour = prefs.getInt(KEY_SALAWAT_HOUR, 10).coerceIn(0, 23)
+        val minute = prefs.getInt(KEY_SALAWAT_MINUTE, 0).coerceIn(0, 59)
+        TimePickerDialog(
+            this,
+            { _, selectedHour, selectedMinute ->
+                prefs.edit()
+                    .putInt(KEY_SALAWAT_HOUR, selectedHour)
+                    .putInt(KEY_SALAWAT_MINUTE, selectedMinute)
+                    .apply()
+                if (prefs.getBoolean(KEY_SALAWAT_REMINDER, false)) {
+                    SalawatReminderScheduler.schedule(this)
+                }
+                renderTab()
+            },
+            hour,
+            minute,
+            true
+        ).show()
     }
 
     private fun enablePrayerAlerts() {
@@ -849,6 +987,10 @@ class MainActivity : Activity() {
         const val KEY_CITY = "prayer_city"
         const val KEY_NOTIFICATIONS = "prayer_notifications"
         const val KEY_PRAYER_CACHE = "prayer_cache"
+        const val KEY_SALAWAT_REMINDER = "salawat_reminder_enabled"
+        const val KEY_SALAWAT_HOUR = "salawat_reminder_hour"
+        const val KEY_SALAWAT_MINUTE = "salawat_reminder_minute"
+        const val KEY_LAST_SURAH = "last_read_surah"
         private const val REQUEST_NOTIFICATIONS = 702
 
         private val BG = 0xFF0C1F18.toInt()
