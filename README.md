@@ -1,35 +1,24 @@
-# XIIN Arabic — Discord screen translator
+# أثر | Athar
 
-XIIN Arabic is an Android prototype that overlays Arabic translations over English text recognized on the Discord screen. It does not patch Discord or ask for a Discord login, password, or token.
+تطبيق أندرويد عربي للقرآن الكريم، والأذكار، والصلاة على النبي ﷺ، ومواقيت الصلاة والتنبيه بالأذان.
 
-## Current behavior
+## المزايا
+- القرآن الكريم بالرسم العثماني مع فهرس السور والبحث باسم السورة.
+- تشغيل تلاوة الآيات بصوت مشاري العفاسي.
+- أذكار مختارة مع مراجعها وعدّادات يومية تحفظ التقدم على الجهاز.
+- عدّاد مستقل للصلاة على النبي ﷺ.
+- مواقيت الصلوات الخمس مع طريقة الحساب الجزائرية (AlAdhan method 19).
+- تنبيهات الصلاة اليومية، وتحديث المواقيت بعد منتصف الليل وبعد إعادة تشغيل الهاتف.
+- اختيار المدينة يدوياً دون طلب صلاحية الموقع.
 
-- Processes accessibility events only while the foreground package is Discord (`com.discord`).
-- Uses Android's AccessibilityService screenshot API and ML Kit Latin text recognition.
-- Translates recognized English text into Arabic with ML Kit's on-device translation model.
-- Draws non-touchable accessibility overlays so taps pass through to Discord.
-- The translation model is downloaded when needed using the available internet connection. This may use mobile data.
-- Screen OCR and translation happen locally; the screen text is not sent to a translation server.
+## المصادر
+- نص القرآن وفهرس السور: https://alquran.cloud/api. نص القرآن يُعرض كما يورده المصدر دون تعديل.
+- تلاوة الآيات: https://alquran.cloud/cdn، إصدار القارئ ar.alafasy (مشاري العفاسي).
+- مواقيت الصلاة: https://aladhan.com/prayer-times-api، طريقة الحساب 19 للجزائر. قد تختلف الأوقات عن المسجد المحلي أو الجهة الرسمية، لذلك يُنصح بمطابقتها مع إعلان المسجد.
+- تسجيل الأذان: ejaz215، تسجيل موصوف بأنه من المسجد النبوي، https://commons.wikimedia.org/wiki/File:33937_ejaz215_call-to-prayer-from-the-prophet-s-mo.ogg، مرخّص https://creativecommons.org/licenses/by/3.0/ (CC BY 3.0). يتطلب بث الصوت اتصالاً بالإنترنت.
 
-## Important limitations
+## الخصوصية
+لا يحتاج التطبيق إلى حساب أو كلمة مرور ولا يطلب صلاحية الموقع. اسم المدينة الذي يختاره المستخدم يُرسل إلى AlAdhan لحساب المواقيت. عند فتح القرآن يطلب التطبيق النص أو التلاوة من AlQuran Cloud. عدّادات الأذكار محفوظة محلياً على الجهاز.
 
-This is not a native Discord Arabic language pack. It is an OCR-based overlay prototype. It can miss text, misread small or stylized labels, and place longer translations imperfectly. It cannot guarantee that every Discord screen, message image, animation, voice item, or embedded graphic will be translated.
-
-## Android security and setup
-
-1. Install the APK.
-2. Open XIIN Arabic and tap **تفعيل الترجمة**.
-3. On Android 13 and newer, Android may restrict Accessibility for apps installed from an APK. If blocked, open App info > More (⋮) > **Allow restricted settings**. This is an explicit user security choice; the app cannot grant itself this setting or enable its own AccessibilityService.
-4. Return to Accessibility settings and manually enable **ترجمة ديسكورد — XIIN Arabic**.
-5. Open Discord and wait for the translation model to download.
-6. Use the app's stop button to stop overlay processing.
-
-The Accessibility permission is sensitive because it can read what appears on screen. Review the source before enabling it. The service filters package events to Discord only.
-
-## Implementation
-
-The Android activity, AccessibilityService, and ML Kit integration use Kotlin because they call Android framework APIs directly. Adding Rust would require a JNI bridge and would not remove Android's permission requirements or improve OCR/translation accuracy by itself.
-
-## Build
-
-GitHub Actions builds a debug APK on pushes to `master` or `main`, or by manually dispatching the workflow. The output artifact is named `XIIN-Arabic-debug-apk`.
+## البناء
+GitHub Actions يبني APK تجريبياً عند الدفع إلى master أو main، أو عند تشغيل workflow يدوياً. الناتج: Athar-debug-apk.
