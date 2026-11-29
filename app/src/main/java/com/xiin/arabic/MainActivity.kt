@@ -44,6 +44,7 @@ class MainActivity : Activity() {
     private var prayerLoading = false
     private var surahs = mutableListOf<SurahInfo>()
     private var loadingSurahs = false
+    private var hasAttemptedSurahs = false
     private var selectedSurah = 0
     private var surahJson: JSONObject? = null
     private var loadingSelectedSurah = false
@@ -76,7 +77,49 @@ class MainActivity : Activity() {
             "سُبْحَانَ اللَّهِ، وَالْحَمْدُ لِلَّهِ، وَلَا إِلَهَ إِلَّا اللَّهُ، وَاللَّهُ أَكْبَرُ",
             0,
             "صحيح مسلم • 2137"
-        )
+        ),
+        DhikrItem(
+            "ذكر الصباح",
+            "اللَّهُمَّ بِكَ أَصْبَحْنَا، وَبِكَ أَمْسَيْنَا، وَبِكَ نَحْيَا، وَبِكَ نَمُوتُ، وَإِلَيْكَ الْمَصِيرُ",
+            1,
+            "سنن أبي داود • 5068، جامع الترمذي • 3391"
+        ),
+        DhikrItem(
+            "ذكر المساء",
+            "اللَّهُمَّ بِكَ أَمْسَيْنَا، وَبِكَ أَصْبَحْنَا، وَبِكَ نَحْيَا، وَبِكَ نَمُوتُ، وَإِلَيْكَ النُّشُورُ",
+            1,
+            "سنن أبي داود • 5068، جامع الترمذي • 3391"
+        ),
+        DhikrItem(
+            "ذكر الصباح والمساء",
+            "أَصْبَحْنَا وَأَصْبَحَ الْمُلْكُ لِلَّهِ، وَالْحَمْدُ لِلَّهِ، لَا إِلَهَ إِلَّا اللَّهُ وَحْدَهُ لَا شَرِيكَ لَهُ، لَهُ الْمُلْكُ وَلَهُ الْحَمْدُ، وَهُوَ عَلَى كُلِّ شَيْءٍ قَدِيرٌ. رَبِّ أَسْأَلُكَ خَيْرَ مَا فِي هَذَا الْيَوْمِ وَخَيْرَ مَا بَعْدَهُ، وَأَعُوذُ بِكَ مِنْ شَرِّ مَا فِي هَذَا الْيَوْمِ وَشَرِّ مَا بَعْدَهُ، رَبِّ أَعُوذُ بِكَ مِنَ الْكَسَلِ وَسُوءِ الْكِبَرِ، رَبِّ أَعُوذُ بِكَ مِنْ عَذَابٍ فِي النَّارِ وَعَذَابٍ فِي الْقَبْرِ.",
+            1,
+            "صحيح مسلم • 2723، سنن أبي داود • 5071"
+        ),
+        DhikrItem(
+            "دعاء العافية",
+            "اللَّهُمَّ إِنِّي أَسْأَلُكَ الْعَافِيَةَ فِي الدُّنْيَا وَالْآخِرَةِ، اللَّهُمَّ إِنِّي أَسْأَلُكَ الْعَفْوَ وَالْعَافِيَةَ فِي دِينِي وَدُنْيَايَ وَأَهْلِي وَمَالِي، اللَّهُمَّ اسْتُرْ عَوْرَاتِي، وَآمِنْ رَوْعَاتِي، اللَّهُمَّ احْفَظْنِي مِنْ بَيْنِ يَدَيَّ وَمِنْ خَلْفِي، وَعَنْ يَمِينِي وَعَنْ شِمَالِي، وَمِنْ فَوْقِي، وَأَعُوذُ بِعَظَمَتِكَ أَنْ أُغْتَالَ مِنْ تَحْتِي.",
+            1,
+            "سنن أبي داود • 5074، سنن ابن ماجه • 3871"
+        ),
+        DhikrItem(
+            "ذكر الحفظ",
+            "بِسْمِ اللَّهِ الَّذِي لَا يَضُرُّ مَعَ اسْمِهِ شَيْءٌ فِي الْأَرْضِ وَلَا فِي السَّمَاءِ، وَهُوَ السَّمِيعُ الْعَلِيمُ",
+            3,
+            "سنن أبي داود • 5088، جامع الترمذي • 3388"
+        ),
+        DhikrItem(
+            "الاستعاذة من الشر",
+            "أَعُوذُ بِكَلِمَاتِ اللَّهِ التَّامَّاتِ مِنْ شَرِّ مَا خَلَقَ",
+            3,
+            "صحيح مسلم • 2709، جامع الترمذي • 3604"
+        ),
+        DhikrItem(
+            "دعاء أبي بكر",
+            "اللَّهُمَّ عَالِمَ الْغَيْبِ وَالشَّهَادَةِ، فَاطِرَ السَّمَاوَاتِ وَالْأَرْضِ، رَبَّ كُلِّ شَيْءٍ وَمَلِيكَهُ، أَشْهَدُ أَنْ لَا إِلَهَ إِلَّا أَنْتَ، أَعُوذُ بِكَ مِنْ شَرِّ نَفْسِي، وَمِنْ شَرِّ الشَّيْطَانِ وَشِرْكِهِ",
+            1,
+            "سنن أبي داود • 5067، جامع الترمذي • 3392"
+        ) 
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -300,6 +343,7 @@ class MainActivity : Activity() {
         if (surahs.isEmpty()) {
             addText(page, "قائمة السور تحتاج إلى اتصال بالإنترنت في أول استخدام.", 14f, MUTED, bottom = 12)
             addButton(page, "إعادة المحاولة") { loadSurahs() }
+            if (!hasAttemptedSurahs) loadSurahs()
             return
         }
 
@@ -358,6 +402,7 @@ class MainActivity : Activity() {
 
     private fun loadSurahs() {
         if (loadingSurahs) return
+        hasAttemptedSurahs = true
         loadingSurahs = true
         renderTab()
         executor.execute {
@@ -746,7 +791,8 @@ class MainActivity : Activity() {
             if (bold) typeface = Typeface.DEFAULT_BOLD
             setLineSpacing(dp(4).toFloat(), 1.05f)
         }
-        parent.addView(view, LinearLayout.LayoutParams(-1, -2).apply {
+        val textWidth = if (parent.orientation == LinearLayout.HORIZONTAL) -2 else -1
+        parent.addView(view, LinearLayout.LayoutParams(textWidth, -2).apply {
             topMargin = dp(top)
             bottomMargin = dp(bottom)
         })
