@@ -1,6 +1,14 @@
 package com.athar.app
 
 import android.Manifest
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.TimePickerDialog
@@ -15,6 +23,7 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -34,13 +43,24 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.util.Date
 import java.util.Locale
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.tan
 import java.util.concurrent.Executors
 
-class MainActivity : Activity() {
+class MainActivity : Activity(), SensorEventListener {
     private val prefs by lazy { getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
     private val executor = Executors.newSingleThreadExecutor()
     private lateinit var page: LinearLayout
     private lateinit var navigation: LinearLayout
+    private val sensorManager by lazy { getSystemService(Context.SENSOR_SERVICE) as SensorManager }
+    private val rotationSensor by lazy { sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) }
+    private var qiblaArrowView: TextView? = null
+    private var qiblaBearingView: TextView? = null
+    private var qiblaStatusView: TextView? = null
+    private var deviceAzimuth = 0f
+    private var firstLaunchSetup = false
 
     private var currentTab = 0
     private var prayerData: PrayerData? = null
@@ -172,7 +192,12 @@ class MainActivity : Activity() {
         prayerData = PrayerData.fromJson(prefs.getString(KEY_PRAYER_CACHE, null))
         buildLayout()
         renderTab()
-        refreshPrayerTimes()
+        if (prefs.getBoolean(KEY_SETUP_COMPLETE, false)) {
+            refreshPrayerTimes()
+        } else {
+            firstLaunchSetup = true
+            showFirstLaunchSetup()
+        }
     }
 
     override fun onResume() {
@@ -187,6 +212,30 @@ class MainActivity : Activity() {
                 SalawatReminderScheduler.schedule(this)
             }
         }
+        rotationSensor?.let {
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+        }
+        updateQiblaUi()
+    }
+
+    override fun onPause() {
+        sensorManager.unregisterListener(this)
+        super.onPause()
+    }
+
+    override fun onSensorChanged(event: SensorEvent?) {
+        if (event?.sensor?.type != Sensor.TYPE_ROTATION_VECTOR) return
+        val rotationMatrix = FloatArray(9)
+        val orientation = FloatArray(3)
+        SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
+        SensorManager.getOrientation(rotationMatrix, orientation)
+        val degrees = Math.toDegrees(orientation[0].toDouble()).toFloat()
+        deviceAzimuth = (degrees + 360f) % 360f
+        updateQiblaUi()
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+        // Android reports compass calibration changes here.
     }
 
     override fun onDestroy() {
@@ -202,23 +251,33 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQUEST_NOTIFICATIONS) {
-            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
-            if (granted) {
-                if (prefs.getBoolean(KEY_NOTIFICATIONS, false)) askForExactAlarm()
-                if (prefs.getBoolean(KEY_SALAWAT_REMINDER, false)) {
-                    SalawatReminderScheduler.schedule(this)
+        when (requestCode) {
+            REQUEST_LOCATION -> {
+                if (hasLocationPermission()) {
+                    fetchDeviceLocation()
+                } else {
+                    Toast.makeText(this, "لم يتم السماح بالموقع. يمكنك اختيار المدينة يدوياً.", Toast.LENGTH_LONG).show()
+                    if (firstLaunchSetup) showCityDialog()
                 }
-                renderTab()
-            } else {
-                prefs.edit()
-                    .putBoolean(KEY_NOTIFICATIONS, false)
-                    .putBoolean(KEY_SALAWAT_REMINDER, false)
-                    .apply()
-                PrayerScheduler.cancel(this)
-                SalawatReminderScheduler.cancel(this)
-                Toast.makeText(this, "لم يتم تفعيل الإشعارات", Toast.LENGTH_LONG).show()
-                renderTab()
+            }
+            REQUEST_NOTIFICATIONS -> {
+                val granted = grantResults.isNotEmpty() &&
+                    grantResults[0] == PackageManager.PERMISSION_GRANTED
+                if (granted) {
+                    if (prefs.getBoolean(KEY_NOTIFICATIONS, false)) askForExactAlarm()
+                    if (prefs.getBoolean(KEY_SALAWAT_REMINDER, false)) {
+                        SalawatReminderScheduler.schedule(this)
+                    }
+                } else {
+                    prefs.edit()
+                        .putBoolean(KEY_NOTIFICATIONS, false)
+                        .putBoolean(KEY_SALAWAT_REMINDER, false)
+                        .apply()
+                    PrayerScheduler.cancel(this)
+                    SalawatReminderScheduler.cancel(this)
+                    Toast.makeText(this, "الإشعارات متوقفة. يمكنك تفعيلها من إعدادات أثر.", Toast.LENGTH_LONG).show()
+                    renderTab()
+                }
             }
         }
     }
@@ -256,18 +315,19 @@ class MainActivity : Activity() {
 
     private fun renderNavigation() {
         navigation.removeAllViews()
-        val labels = listOf("الرئيسية", "القرآن", "الأذكار", "المزيد")
-        val symbols = listOf("⌂", "۞", "✧", "⋯")
+        val labels = listOf("الرئيسية", "القرآن", "الأذكار", "القبلة", "المزيد")
+        val symbols = listOf("⌂", "۞", "✧", "⌖", "⋯")
         labels.forEachIndexed { index, label ->
             val selected = currentTab == index
             val item = TextView(this).apply {
                 text = symbols[index] + "\n" + label
-                textSize = if (selected) 11.5f else 10.5f
+                textSize = if (selected) 12f else 10.5f
                 gravity = Gravity.CENTER
                 setTextColor(if (selected) ACCENT else MUTED)
                 typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(3), dp(5), dp(3), dp(5))
-                background = if (selected) rounded(0xFF254438.toInt(), dp(13)) else transparent()
+                setPadding(dp(2), dp(7), dp(2), dp(7))
+                minHeight = dp(54)
+                background = if (selected) rounded(0xFF29483B.toInt(), dp(15)) else transparent()
                 setOnClickListener {
                     currentTab = index
                     if (index != 1) {
@@ -278,8 +338,8 @@ class MainActivity : Activity() {
                 }
             }
             navigation.addView(item, LinearLayout.LayoutParams(0, -1, 1f).apply {
-                leftMargin = dp(3)
-                rightMargin = dp(3)
+                leftMargin = dp(2)
+                rightMargin = dp(2)
             })
         }
     }
@@ -288,87 +348,112 @@ class MainActivity : Activity() {
         if (!::page.isInitialized) return
         page.removeAllViews()
         renderNavigation()
+        qiblaArrowView = null
+        qiblaBearingView = null
+        qiblaStatusView = null
         when (currentTab) {
             0 -> renderHome()
             1 -> renderQuran()
             2 -> renderAzkar()
+            3 -> renderQibla()
             else -> renderSettings()
         }
     }
 
     private fun renderHome() {
-        addText(page, "أثر", 31f, TEXT, true)
-        addText(page, "مساحتك اليومية للقرآن والذكر والصلاة", 13f, MUTED, bottom = 18)
-        addText(page, SimpleDateFormat("EEEE، d MMMM yyyy", Locale("ar", "DZ")).format(Date()), 12f, MUTED, bottom = 12)
+        addText(page, "أثر", 35f, TEXT, true, bottom = 2)
+        addText(page, "سكينة يومك تبدأ بذكر الله", 14f, MUTED, bottom = 10)
+        val date = SimpleDateFormat("EEEE، d MMMM", Locale("ar", "DZ")).format(Date())
+        val city = prayerData?.city ?: prefs.getString(KEY_CITY, "Blida") ?: "Blida"
+        addText(page, date + "  •  " + city, 12f, ACCENT, true, bottom = 14)
 
         val welcome = card(page)
-        addText(welcome, "وَاذْكُرْ رَبَّكَ إِذَا نَسِيتَ", 23f, ACCENT, true, center = true, bottom = 8)
-        addText(welcome, "اجعل لروحك ورداً من النور كل يوم.", 13f, MUTED, center = true)
+        welcome.background = gradientDrawable(intArrayOf(0xFF1D4537.toInt(), 0xFF10271F.toInt()), dp(22))
+        addText(welcome, "وَاذْكُرْ رَبَّكَ إِذَا نَسِيتَ", 25f, CREAM, true, center = true, top = 3, bottom = 9)
+        addText(welcome, "وردٌ من القرآن، وذكرٌ يطمئن القلب، وصلاةٌ على النبي ﷺ.", 14f, 0xFFD4E0D7.toInt(), center = true)
 
         val prayerCard = card(page)
-        addText(prayerCard, "مواقيت الصلاة", 18f, TEXT, true, bottom = 4)
-        val city = prayerData?.city ?: prefs.getString(KEY_CITY, "Blida") ?: "Blida"
-        addText(prayerCard, "المدينة: " + city + " • الجزائر", 12f, MUTED, bottom = 11)
+        prayerCard.background = gradientDrawable(intArrayOf(0xFF18392E.toInt(), 0xFF10271F.toInt()), dp(22))
+        addText(prayerCard, "الصلاة القادمة", 13f, MUTED, true, bottom = 5)
         if (prayerData == null) {
-            addText(prayerCard, if (prayerLoading) "جارٍ جلب المواقيت..." else "اتصل بالإنترنت لتحميل مواقيت اليوم.", 14f, MUTED, bottom = 8)
+            addText(
+                prayerCard,
+                if (prayerLoading) "جارٍ تحديد مواقيت الصلاة..." else "فعّل موقعك لعرض المواقيت القريبة منك.",
+                16f, TEXT, true, center = true, top = 12, bottom = 12
+            )
+            addButton(prayerCard, "تحديد موقعي الآن") { requestLocationAccess() }
+            addButton(prayerCard, "اختيار المدينة يدوياً", secondary = true) { showCityDialog() }
         } else {
+            val data = prayerData!!
+            val next = nextPrayerInfo(data)
+            val nextEntry = data.prayers.firstOrNull { it.name == next.first }
+            addText(prayerCard, next.first, 31f, ACCENT, true, bottom = 2)
+            addText(
+                prayerCard,
+                (nextEntry?.time ?: "--:--") + "  •  متبقٍ " + next.second,
+                16f, TEXT, true, bottom = 13
+            )
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutDirection = View.LAYOUT_DIRECTION_RTL
             }
-            prayerData?.prayers?.forEach { prayer ->
+            data.prayers.forEach { prayer ->
+                val isNext = prayer.name == next.first
                 val cell = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
-                    setPadding(dp(3), dp(10), dp(3), dp(10))
-                    background = rounded(0xFF213D32.toInt(), dp(12))
+                    setPadding(dp(4), dp(12), dp(4), dp(12))
+                    background = rounded(if (isNext) 0xFF3D5A43.toInt() else 0xFF1B332A.toInt(), dp(13))
                 }
-                addText(cell, prayer.name, 11f, MUTED, center = true, bottom = 5)
-                addText(cell, prayer.time, 13f, TEXT, true, center = true)
-                row.addView(cell, LinearLayout.LayoutParams(0, dp(68), 1f).apply {
+                addText(cell, prayer.name, 11.5f, if (isNext) ACCENT else MUTED, true, center = true, bottom = 5)
+                addText(cell, prayer.time, 14f, TEXT, true, center = true)
+                row.addView(cell, LinearLayout.LayoutParams(0, dp(76), 1f).apply {
                     leftMargin = dp(2)
                     rightMargin = dp(2)
                 })
             }
             prayerCard.addView(row, LinearLayout.LayoutParams(-1, -2))
-            val next = nextPrayerInfo(prayerData!!)
-            addText(prayerCard, "الصلاة القادمة: " + next.first + " • بعد " + next.second, 13f, ACCENT, true, top = 12)
+            addButton(prayerCard, "تحديث موقعي والمواقيت", secondary = true) { requestLocationAccess() }
+            addButton(prayerCard, "تغيير المدينة", secondary = true) { showCityDialog() }
         }
-        addButton(prayerCard, "تحديث المواقيت", secondary = true) { refreshPrayerTimes() }
-        addButton(prayerCard, "تغيير المدينة", secondary = true) { showCityDialog() }
 
         val salawat = card(page)
-        addText(salawat, "الصلاة على النبي ﷺ", 18f, TEXT, true, bottom = 6)
+        salawat.background = gradientDrawable(intArrayOf(0xFF3D3827.toInt(), 0xFF242B21.toInt()), dp(22))
+        addText(salawat, "الصلاة على النبي ﷺ", 19f, ACCENT, true, center = true, bottom = 8)
         addText(
             salawat,
             "اللَّهُمَّ صَلِّ عَلَى مُحَمَّدٍ وَعَلَى آلِ مُحَمَّدٍ، كَمَا صَلَّيْتَ عَلَى إِبْرَاهِيمَ وَعَلَى آلِ إِبْرَاهِيمَ، إِنَّكَ حَمِيدٌ مَجِيدٌ.",
-            19f, CREAM, center = true, bottom = 8
+            19f, CREAM, center = true, bottom = 10
         )
-        addText(salawat, "عدد صلواتك اليوم: " + getCount("salawat"), 13f, ACCENT, true, center = true, bottom = 7)
+        addText(salawat, "صلوات اليوم  •  " + getCount("salawat"), 14f, ACCENT, true, center = true, bottom = 7)
         addButton(salawat, "صلِّ على النبي ﷺ") {
             incrementCount("salawat")
             renderTab()
         }
 
         val shortcuts = card(page)
-        addText(shortcuts, "وردك اليوم", 18f, TEXT, true, bottom = 5)
-        addText(shortcuts, "قرآن تتلوه، وذكر يطمئن قلبك، وخطوة ثابتة كل يوم.", 13f, MUTED, bottom = 10)
+        addText(shortcuts, "مساحتك اليومية", 19f, TEXT, true, bottom = 4)
+        addText(shortcuts, "تابع ما ينفع يومك من مكان واحد.", 13f, MUTED, bottom = 9)
         val lastSurah = prefs.getInt(KEY_LAST_SURAH, 0)
         if (lastSurah in 1..114) {
-            addButton(shortcuts, "متابعة آخر قراءة • السورة رقم " + lastSurah, secondary = true) {
+            addButton(shortcuts, "متابعة آخر قراءة • السورة " + lastSurah, secondary = true) {
                 currentTab = 1
                 openSurah(lastSurah)
             }
         }
-        addButton(shortcuts, "افتح القرآن") {
+        addButton(shortcuts, "افتح القرآن الكريم") {
             currentTab = 1
             renderTab()
         }
-        addButton(shortcuts, "افتح الأذكار", secondary = true) {
+        addButton(shortcuts, "الأذكار والمسبحة", secondary = true) {
             currentTab = 2
             renderTab()
         }
-        addText(page, "أثر • رفيق يومك إلى الطاعة", 11f, MUTED, center = true, top = 4)
+        addButton(shortcuts, "اتجاه القبلة", secondary = true) {
+            currentTab = 3
+            renderTab()
+        }
+        addText(page, "أثر  •  رفيقك للقرآن والذكر والصلاة", 11f, MUTED, center = true, top = 5)
     }
 
     private fun nextPrayerInfo(data: PrayerData): Pair<String, String> {
@@ -696,27 +781,92 @@ class MainActivity : Activity() {
         addText(page, "المراجع مذكورة أسفل كل ذكر لتسهيل الرجوع إليها.", 11f, MUTED, center = true, top = 5)
     }
 
-    private fun renderSettings() {
-        addText(page, "الإعدادات", 27f, TEXT, true, bottom = 5)
-        addText(page, "رتّب أثر بما يناسب يومك.", 13f, MUTED, bottom = 15)
+    private fun renderQibla() {
+        addText(page, "اتجاه القبلة", 29f, TEXT, true, bottom = 4)
+        addText(page, "اتجاه مكة المكرمة من موقعك الحالي.", 14f, MUTED, bottom = 15)
+        val lat = prefs.getFloat(KEY_LATITUDE, Float.NaN).toDouble()
+        val lon = prefs.getFloat(KEY_LONGITUDE, Float.NaN).toDouble()
+        val compass = card(page)
+        compass.background = gradientDrawable(intArrayOf(0xFF18392E.toInt(), 0xFF10271F.toInt()), dp(22))
+        if (lat.isNaN() || lon.isNaN()) {
+            addText(compass, "نحتاج إلى موقعك لحساب اتجاه القبلة.", 16f, TEXT, true, center = true, bottom = 10)
+            addButton(compass, "تحديد موقعي") { requestLocationAccess() }
+            addButton(compass, "اختيار المدينة") { showCityDialog() }
+            return
+        }
+        addText(compass, "وجّه الهاتف بشكل أفقي وبعيداً عن المعادن.", 13f, MUTED, center = true, bottom = 10)
+        qiblaArrowView = TextView(this).apply {
+            text = "↑"
+            textSize = 82f
+            gravity = Gravity.CENTER
+            setTextColor(ACCENT)
+            typeface = Typeface.DEFAULT_BOLD
+            background = gradientDrawable(intArrayOf(0xFF24483A.toInt(), 0xFF10271F.toInt()), dp(110))
+        }
+        compass.addView(qiblaArrowView, LinearLayout.LayoutParams(dp(218), dp(218)).apply {
+            gravity = Gravity.CENTER
+            topMargin = dp(12)
+            bottomMargin = dp(13)
+        })
+        qiblaBearingView = addText(compass, "---°", 27f, CREAM, true, center = true, bottom = 6)
+        qiblaStatusView = addText(compass, "جارٍ قراءة حساس البوصلة...", 13f, MUTED, center = true)
+        updateQiblaUi()
+        addButton(compass, "تحديث الموقع") { requestLocationAccess() }
+        val note = card(page)
+        addText(note, "معايرة البوصلة", 16f, ACCENT, true, bottom = 5)
+        addText(note, "إذا تحرّك السهم بشكل غير دقيق، حرّك الهاتف على شكل رقم 8 بعيداً عن المعادن والمغناطيس. الاتجاه محسوب من إحداثيات الكعبة.", 13f, MUTED)
+    }
 
-        val cityCard = card(page)
-        addText(cityCard, "المدينة", 17f, TEXT, true, bottom = 5)
-        addText(cityCard, (prefs.getString(KEY_CITY, "Blida") ?: "Blida") + " • الجزائر", 14f, ACCENT, bottom = 8)
-        addButton(cityCard, "تغيير المدينة") { showCityDialog() }
+    private fun qiblaBearing(latitude: Double, longitude: Double): Float {
+        val kaabaLatitude = Math.toRadians(21.4225)
+        val kaabaLongitude = Math.toRadians(39.8262)
+        val currentLatitude = Math.toRadians(latitude)
+        val deltaLongitude = kaabaLongitude - Math.toRadians(longitude)
+        val y = sin(deltaLongitude)
+        val x = cos(currentLatitude) * tan(kaabaLatitude) -
+            sin(currentLatitude) * cos(deltaLongitude)
+        return ((Math.toDegrees(atan2(y, x)) + 360.0) % 360.0).toFloat()
+    }
+
+    private fun updateQiblaUi() {
+        val lat = prefs.getFloat(KEY_LATITUDE, Float.NaN).toDouble()
+        val lon = prefs.getFloat(KEY_LONGITUDE, Float.NaN).toDouble()
+        if (lat.isNaN() || lon.isNaN()) return
+        val bearing = qiblaBearing(lat, lon)
+        val relative = (bearing - deviceAzimuth + 360f) % 360f
+        qiblaArrowView?.rotation = relative
+        qiblaBearingView?.text = String.format(Locale.US, "%.0f°", bearing)
+        qiblaStatusView?.text = if (rotationSensor == null) {
+            "حساس البوصلة غير متوفر • الاتجاه من الشمال"
+        } else {
+            "اتبع السهم حتى يستقر باتجاه القبلة"
+        }
+    }
+
+    private fun renderSettings() {
+        addText(page, "المزيد", 29f, TEXT, true, bottom = 4)
+        addText(page, "كل ما تحتاجه لضبط أثر على يومك.", 14f, MUTED, bottom = 15)
+
+        val location = card(page)
+        addText(location, "الموقع والمواقيت", 18f, TEXT, true, bottom = 5)
+        val currentCity = prefs.getString(KEY_CITY, "Blida") ?: "Blida"
+        val hasCoordinates = !prefs.getFloat(KEY_LATITUDE, Float.NaN).isNaN()
+        addText(location, if (hasCoordinates) "الموقع الحالي • " + currentCity else "المدينة المختارة • " + currentCity, 14f, ACCENT, true, bottom = 8)
+        addButton(location, "تحديد موقعي تلقائياً") { requestLocationAccess() }
+        addButton(location, "اختيار المدينة يدوياً") { showCityDialog() }
 
         val alerts = card(page)
-        addText(alerts, "تنبيهات الصلاة والأذان", 17f, TEXT, true, bottom = 5)
+        addText(alerts, "الأذان والتنبيهات", 18f, TEXT, true, bottom = 5)
         val enabled = prefs.getBoolean(KEY_NOTIFICATIONS, false)
         addText(
             alerts,
-            if (enabled) "التنبيهات مفعّلة. ستصلك تنبيهات الصلوات الخمس." else "التنبيهات متوقفة. فعّلها ليعمل تنبيه الصلاة في وقته.",
+            if (enabled) "تنبيهات الصلاة مفعّلة. يصلك عدّاد قبل الصلاة بـ 30 دقيقة ثم يبدأ الأذان في الوقت." else "فعّل التنبيهات ليظهر عدّاد قبل الصلاة بنصف ساعة ثم يعمل الأذان.",
             13f, MUTED, bottom = 9
         )
         addButton(alerts, if (enabled) "إيقاف تنبيهات الصلاة" else "تفعيل تنبيهات الصلاة") {
             if (enabled) disablePrayerAlerts() else enablePrayerAlerts()
         }
-        addText(alerts, "لأفضل دقة، اسمح بالمنبّهات الدقيقة وإظهار الإشعارات من إعدادات Android.", 11f, MUTED, top = 8)
+        addText(alerts, "توقيت التنبيه يعتمد على السماح بالإشعارات والمنبّهات الدقيقة من Android.", 11.5f, MUTED, top = 8)
 
         val salawatReminder = card(page)
         addText(salawatReminder, "تذكير الصلاة على النبي ﷺ", 17f, TEXT, true, bottom = 5)
@@ -724,44 +874,44 @@ class MainActivity : Activity() {
         val salawatHour = prefs.getInt(KEY_SALAWAT_HOUR, 10)
         val salawatMinute = prefs.getInt(KEY_SALAWAT_MINUTE, 0)
         val salawatTime = String.format(Locale.US, "%02d:%02d", salawatHour, salawatMinute)
-        addText(
-            salawatReminder,
-            if (salawatEnabled) "التذكير اليومي مفعّل • " + salawatTime
-            else "اختر وقتاً يصلك فيه تذكير يومي بالصلاة على النبي ﷺ.",
+        addText(salawatReminder,
+            if (salawatEnabled) "التذكير اليومي مفعّل • " + salawatTime else "اختر وقتاً ثابتاً يصلك فيه تذكير يومي.",
             13f, MUTED, bottom = 8
         )
-        addButton(salawatReminder, if (salawatEnabled) "إيقاف التذكير اليومي" else "تفعيل التذكير اليومي") {
-            toggleSalawatReminder()
-        }
-        addButton(salawatReminder, "اختيار وقت التذكير • " + salawatTime, secondary = true) {
-            showSalawatTimePicker()
-        }
+        addButton(salawatReminder, if (salawatEnabled) "إيقاف التذكير اليومي" else "تفعيل التذكير اليومي") { toggleSalawatReminder() }
+        addButton(salawatReminder, "اختيار وقت التذكير • " + salawatTime, secondary = true) { showSalawatTimePicker() }
 
         val audio = card(page)
         addText(audio, "صوت الأذان", 17f, TEXT, true, bottom = 5)
-        addText(audio, "تسجيل أذان من المسجد النبوي بصوت المؤذن ejaz215. يلزم اتصال بالإنترنت لتشغيله.", 13f, MUTED, bottom = 8)
+        addText(audio, "تسجيل جديد مدته دقيقة و42 ثانية، منشور بترخيص CC0. يحتاج إلى الإنترنت عند تشغيله.", 13f, MUTED, bottom = 8)
         addButton(audio, "استمع إلى الأذان") { playAdhanTest() }
         addButton(audio, "إيقاف الأذان", secondary = true) { stopAdhan() }
 
         val sources = card(page)
         addText(sources, "المصادر والخصوصية", 17f, TEXT, true, bottom = 7)
-        addText(sources, "القرآن والتلاوة: AlQuran Cloud • النص العثماني، والتلاوة بصوت مشاري العفاسي.", 12f, MUTED, bottom = 7)
-        addText(sources, "المواقيت: AlAdhan API • طريقة الحساب الجزائرية (19). قد تختلف المواقيت قليلاً عن إعلان المسجد المحلي.", 12f, MUTED, bottom = 7)
-        addText(sources, "الأذان: ejaz215، تسجيل من المسجد النبوي، مرخّص CC BY 3.0. تم الإبقاء على نسبة العمل إلى صاحبه.", 12f, MUTED, bottom = 7)
-        addText(sources, "لا يطلب أثر حساباً أو كلمة مرور. لا يطلب الموقع تلقائياً؛ يرسل اسم المدينة الذي تختاره إلى خدمة المواقيت، ويطلب القرآن من مصدره عند فتحه.", 12f, MUTED)
-        addText(page, "أثر • الإصدار 1.0.0", 11f, MUTED, center = true, top = 8)
+        addText(sources, "القرآن والتلاوة: AlQuran Cloud • الرسم العثماني، وتلاوة مشاري العفاسي.", 12.5f, MUTED, bottom = 7)
+        addText(sources, "المواقيت: AlAdhan API • طريقة الحساب 19 للجزائر. قد تختلف دقائق عن توقيت المسجد المحلي.", 12.5f, MUTED, bottom = 7)
+        addText(sources, "الأذان: Muslim calling to prayer.ogg • Aishatu98 • CC0 1.0.", 12.5f, MUTED, bottom = 7)
+        addText(sources, "لا يوجد حساب أو تتبّع خلفي. يُطلب الموقع أثناء الاستخدام فقط، وتُحفظ إحداثياته على الجهاز وتُرسل لحساب المواقيت عند الحاجة.", 12.5f, MUTED)
+        addText(page, "أثر • الإصدار 1.1.0", 11f, MUTED, center = true, top = 8)
     }
 
     private fun refreshPrayerTimes() {
         if (prayerLoading) return
         prayerLoading = true
-        if (currentTab == 0) renderTab()
+        if (currentTab == 0 || currentTab == 3) renderTab()
         val city = prefs.getString(KEY_CITY, "Blida") ?: "Blida"
+        val latitude = prefs.getFloat(KEY_LATITUDE, Float.NaN)
+        val longitude = prefs.getFloat(KEY_LONGITUDE, Float.NaN)
         executor.execute {
             var result: PrayerData? = null
             var error: String? = null
             try {
-                result = PrayerApi.fetch(city)
+                result = if (latitude.isFinite() && longitude.isFinite()) {
+                    PrayerApi.fetch(latitude.toDouble(), longitude.toDouble(), city)
+                } else {
+                    PrayerApi.fetch(city)
+                }
                 prefs.edit().putString(KEY_PRAYER_CACHE, result!!.toJson()).apply()
             } catch (e: Exception) {
                 error = e.localizedMessage ?: "تعذر جلب المواقيت"
@@ -770,16 +920,153 @@ class MainActivity : Activity() {
                 prayerLoading = false
                 if (result != null) {
                     prayerData = result
-                    if (prefs.getBoolean(KEY_NOTIFICATIONS, false)) {
-                        PrayerScheduler.schedule(this, result!!)
-                    }
+                    if (prefs.getBoolean(KEY_NOTIFICATIONS, false)) PrayerScheduler.schedule(this, result!!)
                 }
-                if (currentTab == 0) renderTab()
+                if (currentTab == 0 || currentTab == 3) renderTab()
                 if (error != null && prayerData == null) {
                     Toast.makeText(this, "تعذر تحميل المواقيت. تحقق من الإنترنت.", Toast.LENGTH_LONG).show()
                 }
             }
         }
+    }
+
+    private fun showFirstLaunchSetup() {
+        AlertDialog.Builder(this)
+            .setTitle("أهلاً بك في أثر")
+            .setMessage("لإظهار مواقيت الصلاة وحساب اتجاه القبلة حسب مكانك، نحتاج إذن الموقع أثناء استخدام التطبيق فقط. ونحتاج الإشعارات حتى يصلك عدّاد قبل الصلاة بنصف ساعة ثم الأذان. لا نستخدم الموقع للتتبّع في الخلفية.")
+            .setPositiveButton("تحديد موقعي") { _, _ -> requestLocationAccess() }
+            .setNeutralButton("اختيار المدينة") { _, _ -> showCityDialog() }
+            .setNegativeButton("لاحقاً") { _, _ ->
+                prefs.edit().putBoolean(KEY_SETUP_COMPLETE, true).apply()
+                firstLaunchSetup = false
+                refreshPrayerTimes()
+                requestNotificationAccess()
+            }
+            .setOnCancelListener {
+                prefs.edit().putBoolean(KEY_SETUP_COMPLETE, true).apply()
+                firstLaunchSetup = false
+                refreshPrayerTimes()
+            }
+            .show()
+    }
+
+    private fun hasLocationPermission(): Boolean {
+        val fine = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        return fine || coarse
+    }
+
+    private fun requestLocationAccess() {
+        if (hasLocationPermission()) {
+            fetchDeviceLocation()
+        } else {
+            requestPermissions(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                REQUEST_LOCATION
+            )
+        }
+    }
+
+    private fun fetchDeviceLocation() {
+        val manager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val fineAllowed = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val providers = mutableListOf<String>()
+        if (fineAllowed && runCatching { manager.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)) {
+            providers.add(LocationManager.GPS_PROVIDER)
+        }
+        if (runCatching { manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false)) {
+            providers.add(LocationManager.NETWORK_PROVIDER)
+        }
+        val cached = providers.mapNotNull { provider ->
+            runCatching { manager.getLastKnownLocation(provider) }.getOrNull()
+        }.maxByOrNull { it.time }
+        if (cached != null && System.currentTimeMillis() - cached.time < 6L * 60L * 60L * 1000L) {
+            acceptDeviceLocation(cached)
+            return
+        }
+        if (providers.isEmpty()) {
+            locationUnavailable()
+            return
+        }
+        fun requestProvider(index: Int) {
+            if (index >= providers.size) {
+                locationUnavailable()
+                return
+            }
+            val provider = providers[index]
+            try {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    manager.getCurrentLocation(provider, null, mainExecutor) { location ->
+                        if (location != null) acceptDeviceLocation(location) else requestProvider(index + 1)
+                    }
+                } else {
+                    val listener = object : LocationListener {
+                        override fun onLocationChanged(location: Location) {
+                            manager.removeUpdates(this)
+                            acceptDeviceLocation(location)
+                        }
+                        override fun onProviderEnabled(provider: String) {}
+                        override fun onProviderDisabled(provider: String) {}
+                        @Suppress("DEPRECATION")
+                        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+                    }
+                    @Suppress("DEPRECATION")
+                    manager.requestSingleUpdate(provider, listener, Looper.getMainLooper())
+                }
+            } catch (_: Exception) {
+                requestProvider(index + 1)
+            }
+        }
+        requestProvider(0)
+        Toast.makeText(this, "جارٍ تحديد موقعك...", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun acceptDeviceLocation(location: Location) {
+        val latitude = location.latitude
+        val longitude = location.longitude
+        executor.execute {
+            var city = "موقعي الحالي"
+            try {
+                if (Geocoder.isPresent()) {
+                    @Suppress("DEPRECATION")
+                    val address = Geocoder(this, Locale("ar", "DZ"))
+                        .getFromLocation(latitude, longitude, 1)?.firstOrNull()
+                    city = address?.locality ?: address?.subAdminArea ?: address?.adminArea ?: city
+                }
+            } catch (_: Exception) {
+            }
+            prefs.edit()
+                .putFloat(KEY_LATITUDE, latitude.toFloat())
+                .putFloat(KEY_LONGITUDE, longitude.toFloat())
+                .putString(KEY_CITY, city)
+                .putBoolean(KEY_SETUP_COMPLETE, true)
+                .apply()
+            runOnUiThread {
+                val shouldAskNotifications = firstLaunchSetup
+                firstLaunchSetup = false
+                Toast.makeText(this, "تم تحديد الموقع: " + city, Toast.LENGTH_LONG).show()
+                refreshPrayerTimes()
+                if (shouldAskNotifications) requestNotificationAccess()
+            }
+        }
+    }
+
+    private fun locationUnavailable() {
+        runOnUiThread {
+            Toast.makeText(this, "تعذر تحديد الموقع. فعّل GPS أو اختر المدينة يدوياً.", Toast.LENGTH_LONG).show()
+            if (firstLaunchSetup) showCityDialog()
+        }
+    }
+
+    private fun requestNotificationAccess() {
+        prefs.edit().putBoolean(KEY_NOTIFICATIONS, true).apply()
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+            return
+        }
+        askForExactAlarm()
     }
 
     private fun showCityDialog() {
@@ -798,9 +1085,17 @@ class MainActivity : Activity() {
             .setPositiveButton("حفظ") { _, _ ->
                 val city = input.text.toString().trim()
                 if (city.isNotBlank()) {
-                    prefs.edit().putString(KEY_CITY, city).apply()
+                    val needsNotifications = firstLaunchSetup
+                    prefs.edit()
+                        .putString(KEY_CITY, city)
+                        .remove(KEY_LATITUDE)
+                        .remove(KEY_LONGITUDE)
+                        .putBoolean(KEY_SETUP_COMPLETE, true)
+                        .apply()
+                    firstLaunchSetup = false
                     prayerData = null
                     refreshPrayerTimes()
+                    if (needsNotifications) requestNotificationAccess()
                     renderTab()
                 }
             }
@@ -940,7 +1235,7 @@ class MainActivity : Activity() {
                 dp(if (compact) 13 else 17),
                 dp(if (compact) 13 else 17)
             )
-            background = rounded(PANEL, dp(17))
+            background = rounded(PANEL, dp(21))
         }
         parent.addView(box, LinearLayout.LayoutParams(-1, -2).apply {
             bottomMargin = dp(13)
@@ -983,13 +1278,13 @@ class MainActivity : Activity() {
     ): TextView {
         val view = TextView(this).apply {
             text = label
-            textSize = 14f
+            textSize = 15f
             gravity = Gravity.CENTER
             setTextColor(if (secondary) ACCENT else BG)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(12), dp(11), dp(12), dp(11))
-            minHeight = dp(46)
-            background = rounded(if (secondary) 0xFF29483B.toInt() else ACCENT, dp(12))
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            minHeight = dp(52)
+            background = rounded(if (secondary) 0xFF29483B.toInt() else ACCENT, dp(15))
             setOnClickListener { action() }
         }
         parent.addView(view, LinearLayout.LayoutParams(-1, -2).apply {
@@ -1002,6 +1297,11 @@ class MainActivity : Activity() {
         setColor(color)
         cornerRadius = radius.toFloat()
     }
+
+    private fun gradientDrawable(colors: IntArray, radius: Int) =
+        GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
+            cornerRadius = radius.toFloat()
+        }
 
     private fun transparent() = GradientDrawable().apply {
         setColor(Color.TRANSPARENT)
@@ -1029,14 +1329,18 @@ class MainActivity : Activity() {
         const val KEY_SALAWAT_HOUR = "salawat_reminder_hour"
         const val KEY_SALAWAT_MINUTE = "salawat_reminder_minute"
         const val KEY_LAST_SURAH = "last_read_surah"
+        const val KEY_LATITUDE = "saved_latitude"
+        const val KEY_LONGITUDE = "saved_longitude"
+        const val KEY_SETUP_COMPLETE = "first_run_setup_complete"
         private const val REQUEST_NOTIFICATIONS = 702
+        private const val REQUEST_LOCATION = 703
 
-        private val BG = 0xFF0C1F18.toInt()
-        private val PANEL = 0xFF173129.toInt()
-        private val TEXT = 0xFFF3F1E7.toInt()
-        private val CREAM = 0xFFECE7D7.toInt()
-        private val MUTED = 0xFFA8BCAF.toInt()
-        private val ACCENT = 0xFFC8E0B7.toInt()
+        private val BG = 0xFF081A15.toInt()
+        private val PANEL = 0xFF112D24.toInt()
+        private val TEXT = 0xFFF5F0E4.toInt()
+        private val CREAM = 0xFFF0E6D2.toInt()
+        private val MUTED = 0xFFB5C6BB.toInt()
+        private val ACCENT = 0xFFD8BA78.toInt()
     }
 }
 
