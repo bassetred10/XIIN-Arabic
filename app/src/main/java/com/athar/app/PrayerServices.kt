@@ -110,8 +110,7 @@ object PrayerApi {
     }
 
     private fun normalize(value: String): String {
-        val match = Regex("(\\\\d{2}:\\\\d{2})").find(value)
-        return match?.value ?: value.take(5)
+        return value.take(5)
     }
 }
 
