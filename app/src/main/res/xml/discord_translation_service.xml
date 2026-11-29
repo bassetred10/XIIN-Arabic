@@ -5,4 +5,4 @@
     android:notificationTimeout="500"
     android:canRetrieveWindowContent="false"
     android:canTakeScreenshot="true"
-    android:description="ترجمة النصوص الإنجليزية الظاهرة في ديسكورد إلى العربية على جهازك." />
+    android:description="@string/service_description" />
