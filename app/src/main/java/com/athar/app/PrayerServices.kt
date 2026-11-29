@@ -5,10 +5,12 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.Manifest
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.os.Build
@@ -20,6 +22,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.util.Date
@@ -204,6 +207,104 @@ object PrayerScheduler {
     }
 }
 
+object SalawatReminderScheduler {
+    private const val REQUEST_CODE = 1001
+    private const val NOTIFICATION_ID = 502
+    private const val CHANNEL_ID = "athar_salawat_reminder"
+
+    fun schedule(context: Context) {
+        val prefs = context.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(MainActivity.KEY_SALAWAT_REMINDER, false)) {
+            cancel(context)
+            return
+        }
+
+        val hour = prefs.getInt(MainActivity.KEY_SALAWAT_HOUR, 10).coerceIn(0, 23)
+        val minute = prefs.getInt(MainActivity.KEY_SALAWAT_MINUTE, 0).coerceIn(0, 59)
+        var next = LocalDate.now().atTime(hour, minute)
+        if (!next.isAfter(LocalDateTime.now())) next = next.plusDays(1)
+        val triggerAt = next.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+        val pending = PendingIntent.getBroadcast(
+            context,
+            REQUEST_CODE,
+            Intent(context, SalawatReminderReceiver::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        manager.cancel(pending)
+        if (Build.VERSION.SDK_INT >= 31 && manager.canScheduleExactAlarms()) {
+            manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+        } else {
+            manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+        }
+    }
+
+    fun cancel(context: Context) {
+        val pending = PendingIntent.getBroadcast(
+            context,
+            REQUEST_CODE,
+            Intent(context, SalawatReminderReceiver::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        manager.cancel(pending)
+        pending.cancel()
+    }
+
+    fun notify(context: Context) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= 26) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "تذكير الصلاة على النبي ﷺ",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "تذكير يومي اختياري بالصلاة على النبي ﷺ"
+            }
+            manager.createNotificationChannel(channel)
+        }
+
+        val openIntent = PendingIntent.getActivity(
+            context,
+            1002,
+            Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(context, CHANNEL_ID)
+        } else {
+            Notification.Builder(context)
+        }
+        manager.notify(
+            NOTIFICATION_ID,
+            builder
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("لا تنسَ الصلاة على النبي ﷺ")
+                .setContentText("اللهم صلِّ وسلم وبارك على نبينا محمد.")
+                .setContentIntent(openIntent)
+                .setAutoCancel(true)
+                .setCategory(Notification.CATEGORY_REMINDER)
+                .build()
+        )
+    }
+}
+
+class SalawatReminderReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val prefs = context.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(MainActivity.KEY_SALAWAT_REMINDER, false)) return
+
+        // Queue the next daily reminder before posting the current notification.
+        SalawatReminderScheduler.schedule(context)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+
+        SalawatReminderScheduler.notify(context)
+    }
+}
+
 class PrayerAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val prayer = intent?.getStringExtra(PrayerAlarmService.EXTRA_PRAYER) ?: "الصلاة"
@@ -245,6 +346,7 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val refresh = Intent(context, PrayerRefreshReceiver::class.java)
         context.sendBroadcast(refresh)
+        SalawatReminderScheduler.schedule(context)
     }
 }
 
