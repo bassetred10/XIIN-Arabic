@@ -328,6 +328,7 @@ class PrayerAlarmService : Service() {
         try {
             val audio = MediaPlayer()
             player = audio
+            audio.setWakeMode(applicationContext, android.os.PowerManager.PARTIAL_WAKE_LOCK)
             audio.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ALARM)
