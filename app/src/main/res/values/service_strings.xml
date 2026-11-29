@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="service_description">ترجمة النصوص الإنجليزية الظاهرة في ديسكورد إلى العربية على جهازك.</string>
+    <string name="app_name">XIIN Arabic</string>
+    <string name="service_label">ترجمة ديسكورد — XIIN Arabic</string>
+    <string name="service_description">تترجم النصوص الظاهرة داخل Discord فقط إلى العربية باستخدام التعرّف البصري والترجمة على الجهاز.</string>
 </resources>
